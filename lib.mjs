@@ -23,6 +23,7 @@ export function loadConfig(envFile = `${HERE}.env`) {
     userId: process.env.NOODLR_GM_USER_ID ?? "",
     password: process.env.NOODLR_GM_PASSWORD ?? "",
     optionsJson: process.env.FOUNDRY_OPTIONS_JSON ?? "",
+    foundryService: process.env.FOUNDRY_SERVICE ?? "",
   };
 }
 

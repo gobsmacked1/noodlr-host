@@ -9,8 +9,9 @@
 // and systemd will not start it while it exists), stops the service, and, when FOUNDRY_OPTIONS_JSON
 // in .env names Foundry's options.json, removes its "world" so a reboot during maintenance does not
 // auto-launch the world. The world it removed is kept in the MAINTENANCE file and restored by "off".
-// Neither command starts or stops Foundry or a running world: launch the world from Foundry's setup
-// screen (or restart Foundry) when you are done.
+// Foundry reads its auto-launch only when the server starts, so "off" also restarts Foundry when
+// FOUNDRY_SERVICE names its systemd unit, and only while no world is running. Without it, launch the
+// world from Foundry's setup screen. "On" never stops Foundry or a running world.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -53,6 +54,39 @@ function readOptions() {
 /** Write options.json in place (keeping its owner), two-space indented as Foundry writes it. */
 function writeOptions(options) {
   writeFileSync(config.optionsJson, `${JSON.stringify(options, null, 2)}\n`);
+}
+
+/**
+ * Foundry auto-launches its world only when the server starts, so after maintenance the world stays
+ * down until someone launches it. With FOUNDRY_SERVICE set, restart Foundry, but only while no world
+ * is running: a running world means people may be playing, and it needs nothing from us.
+ */
+async function launchWorld(world) {
+  const status = config.base ? await worldStatus(config.base) : null;
+  if (status?.active) {
+    console.log(`The world "${status.world}" is already running; the bot logs in within 15 s.`);
+    return;
+  }
+  if (!world || !config.foundryService) {
+    console.log(
+      !world
+        ? "No world is set to auto-launch: launch one from Foundry's setup screen."
+        : "Launch the world from Foundry's setup screen, or restart Foundry " +
+            "(set FOUNDRY_SERVICE in .env to have this done for you).",
+    );
+    return;
+  }
+  if (!status) {
+    console.log(`Foundry is not answering at ${config.base}; not restarting it. Check ${config.foundryService}.`);
+    return;
+  }
+  try {
+    execFileSync("systemctl", ["restart", config.foundryService], { stdio: ["ignore", "pipe", "pipe"] });
+    console.log(`No world was running, so ${config.foundryService} was restarted to auto-launch "${world}".`);
+    console.log(`The bot logs in once it is up: journalctl -u ${UNIT} -f`);
+  } catch (err) {
+    console.error(`Restarting ${config.foundryService} failed: ${String(err.stderr ?? err.message).trim()}`);
+  }
 }
 
 function readFlag() {
@@ -99,7 +133,7 @@ if (command === "on") {
     rmSync(FLAG);
     systemctl("start", UNIT);
     console.log(`Maintenance off. ${UNIT}: ${systemctl("is-active", UNIT)}.`);
-    console.log("It logs in as soon as a world is running: launch it from Foundry's setup screen.");
+    await launchWorld(readOptions()?.world ?? null);
   }
 } else if (command === "status") {
   const flag = existsSync(FLAG) ? readFlag() : null;

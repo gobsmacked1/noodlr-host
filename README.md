@@ -60,11 +60,23 @@ Before updating Foundry, the game system or modules:
 ```bash
 sudo noodlr-maint on      # stops the bot, keeps it stopped, Foundry boots to setup
 # ... return to setup in Foundry, update, test ...
-sudo noodlr-maint off     # restores auto-launch, starts the bot
+sudo noodlr-maint off     # restores auto-launch, starts the bot, brings the world back
 noodlr-maint status
 ```
 
 The switch is a file named `MAINTENANCE` in this folder; the service will not run while it exists.
+
+Foundry auto-launches its world only when the Foundry server starts. With `FOUNDRY_SERVICE` set in
+`.env`, `noodlr-maint off` restarts Foundry so the world comes back, but only if no world is
+running. Without it, launch the world from Foundry's setup screen after maintenance.
+
+What to read when something does not come back:
+
+```bash
+noodlr-maint status                          # switch, service, auto-launch, world
+journalctl -u noodlr-gm -n 50                # the bot: waiting / connected / why a session ended
+journalctl -u foundryvtt -n 50               # Foundry: world launch, shutdown requests, updates
+```
 
 ## Updating
 
