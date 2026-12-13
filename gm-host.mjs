@@ -21,6 +21,7 @@ import {
   HERE,
   LoginError,
   VIEWPORT,
+  applyBotIdentity,
   applyRenderBudget,
   capFrameRate,
   enterGame,
@@ -55,6 +56,11 @@ if (!config.base || !config.userId || !config.password) {
   log(`FOUNDRY_URL, NOODLR_GM_USER_ID and NOODLR_GM_PASSWORD are required in ${config.envFile}`);
   process.exit(2);
 }
+
+log(
+  `noodlr-memory secret ${config.memorySecret ? "set" : "not set (the bot answers without campaign memory)"}` +
+    `; read replies aloud ${config.ttsAutoRead === undefined ? "left as is" : config.ttsAutoRead ? "on" : "off"}`,
+);
 
 let browser = null;
 let stopping = false;
@@ -120,6 +126,7 @@ async function session(world) {
   const exited = new Promise((resolve) => browser.on("disconnected", () => resolve("the browser exited")));
   const context = await browser.newContext({ viewport: VIEWPORT });
   await applyRenderBudget(context, { maxFps: MAX_FPS, performanceMode: 0, stillUi: true });
+  await applyBotIdentity(context, config);
   const page = await context.newPage();
   forwardErrors(page);
   await login(page, config);

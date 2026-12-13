@@ -13,6 +13,19 @@ watches its screen, it draws the canvas at 1 frame a second (`RENDER_MAX_FPS`), 
 performance mode, with every CSS animation off: about a fifth of one CPU core on an Intel Arc mini PC,
 against more than half a core with bursts above two cores at Foundry's default 60 fps.
 
+## What the bot does in the game
+
+The service marks its browser as the hosted bot. noodlr (0.10.0 or later) then treats that client as
+the bot, which is **in charge only while no other Gamemaster or Assistant is online**. In charge, it
+unpauses the world while a player is connected, pauses it again when the last player leaves, and
+says so in chat when it takes over and when a Gamemaster returns. Each of those is a toggle in
+noodlr's Text Generation settings, under "When no Gamemaster is online". The same user logged in
+from an ordinary browser is just an Assistant GM.
+
+Each session starts with a fresh browser, so the service also hands noodlr the settings a GM
+normally enters in their own browser: `NOODLR_MEMORY_SECRET` (so the bot answers players with
+campaign memory when it is the primary GM) and `NOODLR_TTS_AUTOREAD`.
+
 ## Requirements
 
 - Linux with systemd, Node 22 or newer, and a GPU the service user can render on (group `render`).

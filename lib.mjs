@@ -24,6 +24,12 @@ export function loadConfig(envFile = `${HERE}.env`) {
     password: process.env.NOODLR_GM_PASSWORD ?? "",
     optionsJson: process.env.FOUNDRY_OPTIONS_JSON ?? "",
     foundryService: process.env.FOUNDRY_SERVICE ?? "",
+    memorySecret: process.env.NOODLR_MEMORY_SECRET ?? "",
+    ttsAutoRead: /^(true|1|yes|on)$/i.test(process.env.NOODLR_TTS_AUTOREAD ?? "")
+      ? true
+      : /^(false|0|no|off)$/i.test(process.env.NOODLR_TTS_AUTOREAD ?? "")
+        ? false
+        : undefined,
   };
 }
 
@@ -84,6 +90,22 @@ export async function applyRenderBudget(context, { maxFps, performanceMode, noCa
       else document.addEventListener("DOMContentLoaded", add, { once: true });
     });
   }
+}
+
+/**
+ * Tell noodlr this browser is the hosted bot (`noodlr.hostedBot`), and give it the noodlr settings
+ * a GM normally enters in their own browser, because each session starts with a fresh one: the
+ * noodlr-memory secret (stored per browser on purpose, so it never reaches players) and whether to
+ * read replies aloud. Foundry keeps client settings in localStorage as JSON, keyed `noodlr.<key>`.
+ * The measurement never calls this, so it can never take charge of the table.
+ */
+export async function applyBotIdentity(context, { memorySecret, ttsAutoRead } = {}) {
+  const items = { "noodlr.hostedBot": "1" };
+  if (memorySecret) items["noodlr.rag.secret"] = JSON.stringify(memorySecret);
+  if (ttsAutoRead !== undefined) items["noodlr.tts.autoRead"] = JSON.stringify(ttsAutoRead);
+  await context.addInitScript((pairs) => {
+    for (const [k, v] of Object.entries(pairs)) localStorage.setItem(k, v);
+  }, items);
 }
 
 /**
