@@ -17,6 +17,7 @@ SupplementaryGroups=render
 WorkingDirectory=/opt/noodlr-host
 Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/noodlr-host/browsers
 ExecStart=/usr/bin/env node /opt/noodlr-host/gm-host.mjs
+SyslogIdentifier=noodlr-gm
 Restart=always
 RestartSec=30
 # Exit 2 is a configuration error (.env incomplete): restarting will not fix it.
