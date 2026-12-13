@@ -109,7 +109,12 @@ try {
   const problems = [];
   page.on("pageerror", (err) => problems.push(`uncaught: ${err.message}`));
   page.on("console", (msg) => {
-    if (msg.type() === "error") problems.push(msg.text());
+    if (msg.type() === "error" && !msg.text().startsWith("Failed to load resource")) {
+      problems.push(msg.text());
+    }
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 400) problems.push(`HTTP ${res.status()} ${res.url()}`);
   });
 
   await login(page, config);

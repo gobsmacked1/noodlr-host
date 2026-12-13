@@ -84,8 +84,12 @@ function forwardErrors(page) {
     log(`page error: ${msg}`);
   };
   page.on("pageerror", (err) => report(`uncaught: ${err.message}`));
+  // Chromium's console line for a failed load names no URL, so report the response instead.
   page.on("console", (m) => {
-    if (m.type() === "error") report(m.text());
+    if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) report(m.text());
+  });
+  page.on("response", (res) => {
+    if (res.status() >= 400) report(`HTTP ${res.status()} ${res.url()}`);
   });
 }
 
