@@ -1,0 +1,32 @@
+# /etc/systemd/system/noodlr-gm.service
+# Keeps a noodlr GM client connected to the Foundry world. Logs: journalctl -u noodlr-gm
+# Change User/Group to the account that owns /opt/noodlr-host; it needs read/write on the GPU's
+# render device, which SupplementaryGroups grants.
+
+[Unit]
+Description=Noodlr GM client (keeps a noodlr GM connected to Foundry VTT)
+Wants=network-online.target
+After=network-online.target foundryvtt.service nginx.service
+ConditionPathExists=!/opt/noodlr-host/MAINTENANCE
+
+[Service]
+Type=simple
+User=superuser
+Group=superuser
+SupplementaryGroups=render
+WorkingDirectory=/opt/noodlr-host
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/noodlr-host/browsers
+ExecStart=/usr/bin/env node /opt/noodlr-host/gm-host.mjs
+Restart=always
+RestartSec=30
+# Exit 2 is a configuration error (.env incomplete): restarting will not fix it.
+RestartPreventExitStatus=2
+TimeoutStopSec=30
+KillMode=mixed
+MemoryMax=4G
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

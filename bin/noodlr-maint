@@ -1,0 +1,119 @@
+#!/usr/bin/env node
+// noodlr-maint: the maintenance switch for the noodlr-gm service.
+//
+//   sudo noodlr-maint on       stop the bot and keep it stopped; Foundry boots to its setup screen
+//   sudo noodlr-maint off      undo both, and start the bot again
+//   noodlr-maint status        what is on, without changing anything
+//
+// "On" writes a file named MAINTENANCE in the noodlr-host folder (the service exits when it appears,
+// and systemd will not start it while it exists), stops the service, and, when FOUNDRY_OPTIONS_JSON
+// in .env names Foundry's options.json, removes its "world" so a reboot during maintenance does not
+// auto-launch the world. The world it removed is kept in the MAINTENANCE file and restored by "off".
+// Neither command starts or stops Foundry or a running world: launch the world from Foundry's setup
+// screen (or restart Foundry) when you are done.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const HOST = dirname(dirname(realpathSync(process.argv[1])));
+const { loadConfig, worldStatus } = await import(join(HOST, "lib.mjs"));
+
+const UNIT = "noodlr-gm";
+const FLAG = join(HOST, "MAINTENANCE");
+const config = loadConfig();
+const command = process.argv[2] ?? "status";
+
+function systemctl(...args) {
+  try {
+    return execFileSync("systemctl", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  } catch (err) {
+    return String(err.stdout ?? "").trim() || "unknown";
+  }
+}
+
+function requireRoot() {
+  if (process.getuid?.() !== 0) {
+    console.error(`"noodlr-maint ${command}" changes a service and Foundry's options: run it with sudo.`);
+    process.exit(1);
+  }
+}
+
+/** Foundry's options.json, or null when FOUNDRY_OPTIONS_JSON is unset or unreadable. */
+function readOptions() {
+  if (!config.optionsJson) return null;
+  try {
+    return JSON.parse(readFileSync(config.optionsJson, "utf8"));
+  } catch (err) {
+    console.error(`cannot read ${config.optionsJson}: ${err.message}`);
+    return null;
+  }
+}
+
+/** Write options.json in place (keeping its owner), two-space indented as Foundry writes it. */
+function writeOptions(options) {
+  writeFileSync(config.optionsJson, `${JSON.stringify(options, null, 2)}\n`);
+}
+
+function readFlag() {
+  try {
+    return JSON.parse(readFileSync(FLAG, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+if (command === "on") {
+  requireRoot();
+  if (existsSync(FLAG)) {
+    console.log("Maintenance is already on.");
+  } else {
+    const options = readOptions();
+    const world = options?.world ?? null;
+    writeFileSync(FLAG, `${JSON.stringify({ since: new Date().toISOString(), world }, null, 2)}\n`);
+    systemctl("stop", UNIT);
+    console.log(`Maintenance on. ${UNIT} is stopped and will not start until "noodlr-maint off".`);
+    if (world) {
+      delete options.world;
+      writeOptions(options);
+      console.log(`World auto-launch removed (was "${world}"); Foundry will boot to its setup screen.`);
+    } else if (!config.optionsJson) {
+      console.log("FOUNDRY_OPTIONS_JSON is not set in .env, so world auto-launch was left alone.");
+    } else if (options) {
+      console.log("Foundry has no world set to auto-launch.");
+    }
+    console.log("A world that is running now keeps running: return to setup in Foundry to update it.");
+  }
+} else if (command === "off") {
+  requireRoot();
+  if (!existsSync(FLAG)) {
+    console.log("Maintenance is not on.");
+  } else {
+    const { world } = readFlag();
+    const options = world ? readOptions() : null;
+    if (world && options) {
+      options.world = world;
+      writeOptions(options);
+      console.log(`World auto-launch restored ("${world}").`);
+    }
+    rmSync(FLAG);
+    systemctl("start", UNIT);
+    console.log(`Maintenance off. ${UNIT}: ${systemctl("is-active", UNIT)}.`);
+    console.log("It logs in as soon as a world is running: launch it from Foundry's setup screen.");
+  }
+} else if (command === "status") {
+  const flag = existsSync(FLAG) ? readFlag() : null;
+  const options = readOptions();
+  const status = config.base ? await worldStatus(config.base) : null;
+  console.log(`maintenance      ${flag ? `ON since ${flag.since ?? "?"}` : "off"}`);
+  console.log(`${UNIT.padEnd(16)} ${systemctl("is-active", UNIT)}`);
+  console.log(
+    `auto-launch      ${options ? (options.world ? `"${options.world}"` : "none") : "unknown (FOUNDRY_OPTIONS_JSON not set)"}`,
+  );
+  console.log(
+    `world            ${!status ? "Foundry unreachable" : status.active ? `${status.world} running, ${status.users} connected` : "none running"}`,
+  );
+} else {
+  console.error("usage: noodlr-maint on | off | status");
+  process.exit(1);
+}

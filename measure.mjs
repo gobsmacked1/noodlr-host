@@ -1,23 +1,26 @@
 #!/usr/bin/env node
 // Read-only measurement for the headless GM (noodlr AGENTS.md, READ FIRST item 5, step 6).
 //
-// Logs the bot user into the running world in a headless browser, reports what that client can see
-// and do, samples what it costs, and closes. It never unpauses, moves, writes a setting or calls a
-// verb: while a human GM is online the bot is not the primary GM, so noodlr on it stays passive.
+// Logs the bot user into the running world the same way the service does, reports what that client
+// can see and do, samples what it costs, and closes. It never unpauses, moves, writes a setting or
+// calls a verb. If no human GM is online the bot becomes primary GM for the run, as the service would.
 //
-//   node measure.mjs                       # Chromium on the GPU; credentials from .env beside this script
-//   node measure.mjs --env-file ./gm.env --seconds 90 --no-canvas
+//   node measure.mjs                       # credentials from .env beside this script
+//   node measure.mjs --env-file ./gm.env --url https://host/vtt --seconds 90 --no-canvas
 //
-// The GPU needs read/write on /dev/dri/renderD128 (the service user in group `render`).
-//
-// The env file holds FOUNDRY_URL (with its route prefix, e.g. https://host/vtt),
-// NOODLR_GM_USER_ID (the user's id, not its name) and NOODLR_GM_PASSWORD. Keep it mode 600, owned by
-// the service user, as noodlr-memory's .env is.
+// Run it while the service is stopped, or the two sessions measure each other.
 // Process cost is read from /proc, so it is reported on Linux only.
 
-import { chromium } from "playwright";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { readdirSync, readFileSync } from "node:fs";
+import {
+  LoginError,
+  VIEWPORT,
+  enterGame,
+  launchBrowser,
+  loadConfig,
+  login,
+  worldStatus,
+} from "./lib.mjs";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(`--${name}`);
@@ -26,16 +29,13 @@ const value = (name, fallback) => {
   return i >= 0 && args[i + 1] ? args[i + 1] : fallback;
 };
 
-const envFile = value("env-file", fileURLToPath(new URL(".env", import.meta.url)));
-if (existsSync(envFile)) process.loadEnvFile(envFile);
-const base = String(value("url", process.env.FOUNDRY_URL ?? "")).replace(/\/+$/, "");
-const userId = process.env.NOODLR_GM_USER_ID ?? "";
-const password = process.env.NOODLR_GM_PASSWORD ?? "";
+const config = loadConfig(value("env-file", undefined));
+config.base = String(value("url", config.base)).replace(/\/+$/, "");
 const seconds = Math.max(10, Number(value("seconds", 60)) || 60);
 const noCanvas = flag("no-canvas");
 
-if (!base || !userId) {
-  console.error(`FOUNDRY_URL and NOODLR_GM_USER_ID are required (env file: ${envFile}).`);
+if (!config.base || !config.userId) {
+  console.error(`FOUNDRY_URL and NOODLR_GM_USER_ID are required (env file: ${config.envFile}).`);
   process.exit(2);
 }
 
@@ -81,69 +81,40 @@ function descendantsCost() {
   return { count: mine.size, ticks, rssKb };
 }
 
-const status = await fetch(`${base}/api/status`)
-  .then((r) => r.json())
-  .catch((err) => {
-    console.log(`${"world".padEnd(26)} UNREACHABLE at ${base} (${err.cause?.code ?? err.message})`);
-    process.exit(1);
-  });
-line("world", status.active ? `${status.world} (${status.system} ${status.systemVersion}), Foundry ${status.version}` : "NOT RUNNING");
-if (!status.active) {
+const status = await worldStatus(config.base);
+if (!status) {
+  line("world", `UNREACHABLE at ${config.base}`);
+} else {
+  line(
+    "world",
+    status.active
+      ? `${status.world} (${status.system} ${status.systemVersion}), Foundry ${status.version}`
+      : "NOT RUNNING",
+  );
+}
+if (!status?.active) {
   console.log(out.join("\n"));
   process.exit(1);
 }
 
 const started = Date.now();
-// Foundry's canvas needs WebGL2. Measured on DEMIURGE (Intel Arc, Mesa): Chromium's new headless
-// mode renders it on the GPU through ANGLE (60 fps, about half a core). Chromium's default headless
-// shell (SwiftShader) and Firefox (none headless; llvmpipe under xvfb-run) render in software at
-// eight to nine cores, so neither is offered.
-const browser = await chromium.launch({
-  headless: true,
-  channel: "chromium",
-  args: ["--enable-gpu", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=gl-egl"],
-});
-line("browser", `Chromium ${browser.version()}, headless on the GPU`);try {
-  // Foundry warns below 1366 × 768, and Playwright's default viewport is 1280 × 720.
-  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 } });
+const browser = await launchBrowser();
+line("browser", `Chromium ${browser.version()}, headless on the GPU`);
+try {
+  const context = await browser.newContext({ viewport: VIEWPORT });
   if (noCanvas) {
     await context.addInitScript(() => localStorage.setItem("core.noCanvas", "true"));
   }
-  // Foundry refuses any POST that is not same-origin (Sec-Fetch-Site, else Origin), so log in from the
-  // join page itself, as its own form does; a request from outside a page is turned away with a 400.
   const page = await context.newPage();
   const problems = [];
   page.on("pageerror", (err) => problems.push(`uncaught: ${err.message}`));
   page.on("console", (msg) => {
     if (msg.type() === "error") problems.push(msg.text());
   });
-  await page.goto(`${base}/join`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  const join = await page.evaluate(
-    async ({ url, userId, password }) => {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "join", userId, password }),
-      });
-      return { status: res.status, body: await res.text() };
-    },
-    { url: `${base}/join`, userId, password },
-  );
-  let joined = {};
-  try {
-    joined = JSON.parse(join.body);
-  } catch {
-    // Foundry answers a refused login with plain text.
-  }
-  if (join.status !== 200 || joined.status !== "success") {
-    const why = (joined.message ?? join.body).replace(/\s+/g, " ").trim().slice(0, 200);
-    line("login", `FAILED (HTTP ${join.status}${why ? `: ${why}` : ""})`);
-    throw new Error("login failed");
-  }
-  line("login", "ok");
 
-  await page.goto(`${base}/game`, { waitUntil: "domcontentloaded", timeout: 60_000 });
-  await page.waitForFunction(() => globalThis.game?.ready === true, null, { timeout: 180_000 });
+  await login(page, config);
+  line("login", "ok");
+  await enterGame(page, config.base);
   line("time to game ready", `${((Date.now() - started) / 1000).toFixed(1)} s (browser launch included)`);
 
   const seen = await page.evaluate(() => {
@@ -197,7 +168,7 @@ line("browser", `Chromium ${browser.version()}, headless on the GPU`);try {
   line("console errors", String(problems.length));
   for (const p of problems.slice(0, 8)) out.push(`  - ${p.replace(/\s+/g, " ").slice(0, 220)}`);
 } catch (err) {
-  if (err?.message !== "login failed") line("error", err?.message ?? String(err));
+  line(err instanceof LoginError ? "login" : "error", err?.message ?? String(err));
   process.exitCode = 1;
 } finally {
   await browser.close();
