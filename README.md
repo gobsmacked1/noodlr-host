@@ -7,9 +7,11 @@ socketlib's run-as-GM calls (Midi QoL, Item Piles, Lock & Key), teleporting betw
 combats. This service is that client. It does nothing in the game by itself; what the bot does once
 connected is up to noodlr.
 
-It runs headless Chromium on the GPU (about half of one CPU core, measured on an Intel Arc), logs in
-as a dedicated bot user, checks every 30 seconds that it is still connected, and reconnects after a
-world restart, a Foundry restart or a reboot.
+It runs headless Chromium on the GPU, logs in as a dedicated bot user, checks every 30 seconds that it
+is still connected, and reconnects after a world restart, a Foundry restart or a reboot. Since nobody
+watches its screen, it draws the canvas at 1 frame a second (`RENDER_MAX_FPS`), in Foundry's Low
+performance mode, with every CSS animation off: about a fifth of one CPU core on an Intel Arc mini PC,
+against more than half a core with bursts above two cores at Foundry's default 60 fps.
 
 ## Requirements
 

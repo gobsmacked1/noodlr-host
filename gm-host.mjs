@@ -21,6 +21,8 @@ import {
   HERE,
   LoginError,
   VIEWPORT,
+  applyRenderBudget,
+  capFrameRate,
   enterGame,
   launchBrowser,
   loadConfig,
@@ -38,6 +40,12 @@ const HEALTHY_SESSION_MS = 10 * 60_000;
 /** Recycle the browser this often, but only when nobody else is connected. */
 const RECYCLE_MS = 24 * 3_600_000;
 const MAX_BACKOFF_MS = 10 * 60_000;
+/**
+ * Nobody watches this canvas. Measured on the reference host: 60 fps with animated UI averaged 57 % of
+ * a core with bursts above two cores; 1 fps, performance mode Low and no CSS animations averaged 21 %
+ * with no bursts after start-up. Token animations are time-based, so they still finish on schedule.
+ */
+const MAX_FPS = Math.min(60, Math.max(1, Number(process.env.RENDER_MAX_FPS) || 1));
 
 const log = (msg) => console.log(msg);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -111,10 +119,12 @@ async function session(world) {
   browser = await launchBrowser();
   const exited = new Promise((resolve) => browser.on("disconnected", () => resolve("the browser exited")));
   const context = await browser.newContext({ viewport: VIEWPORT });
+  await applyRenderBudget(context, { maxFps: MAX_FPS, performanceMode: 0, stillUi: true });
   const page = await context.newPage();
   forwardErrors(page);
   await login(page, config);
   await enterGame(page, config.base);
+  await capFrameRate(page, MAX_FPS);
 
   const who = await page.evaluate(() => ({
     name: game.user.name,
@@ -122,7 +132,10 @@ async function session(world) {
     primary: game.users.activeGM?.isSelf === true,
   }));
   if (!who.isGM) throw new LoginError(`${who.name} is not a GM or Assistant GM user`, 403);
-  log(`connected to ${world.world} as ${who.name}${who.primary ? ", primary GM" : ", standing by"}`);
+  log(
+    `connected to ${world.world} as ${who.name}${who.primary ? ", primary GM" : ", standing by"}` +
+      ` (canvas capped at ${MAX_FPS} fps)`,
+  );
 
   const started = Date.now();
   let primary = who.primary;

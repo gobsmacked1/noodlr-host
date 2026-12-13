@@ -54,6 +54,58 @@ export function launchBrowser() {
   });
 }
 
+/**
+ * Nobody watches the bot's canvas, so render as little as Foundry allows. These are Foundry's own
+ * per-browser settings (scope "client", kept in localStorage as JSON strings) written before the game
+ * loads: `core.maxFPS` (10–60, default 60) caps the canvas ticker, `core.performanceMode` 0 is Low.
+ * `noCanvas` switches the canvas off entirely (`core.noCanvas`), which loses whatever needs it.
+ */
+export async function applyRenderBudget(context, { maxFps, performanceMode, noCanvas, stillUi } = {}) {
+  const items = {};
+  if (maxFps) items["core.maxFPS"] = String(Math.max(10, maxFps));
+  if (performanceMode !== undefined) items["core.performanceMode"] = String(performanceMode);
+  if (noCanvas) items["core.noCanvas"] = "true";
+  if (Object.keys(items).length) {
+    await context.addInitScript((pairs) => {
+      for (const [k, v] of Object.entries(pairs)) localStorage.setItem(k, v);
+    }, items);
+  }
+  // CSS animations keep the browser compositing at full frame rate whatever the canvas does (a
+  // paused world's spinning "Game Paused" banner is one); nobody sees this page, so stop them all.
+  if (stillUi) {
+    await context.addInitScript(() => {
+      const css = "*,*::before,*::after{animation:none!important;transition:none!important}";
+      const add = () => {
+        const style = document.createElement("style");
+        style.textContent = css;
+        document.head.append(style);
+      };
+      if (document.head) add();
+      else document.addEventListener("DOMContentLoaded", add, { once: true });
+    });
+  }
+}
+
+/**
+ * Below Foundry's floor: `core.maxFPS` cannot go under 10, but the setting only sets PIXI's ticker
+ * caps, so set those directly once the game is up, and again after every canvas draw. `minFPS` goes
+ * first because PIXI will not let `maxFPS` fall below it.
+ */
+export async function capFrameRate(page, fps) {
+  if (!fps || fps >= 10) return;
+  await page.evaluate((fps) => {
+    const apply = () => {
+      for (const t of [globalThis.canvas?.app?.ticker, PIXI.Ticker.shared, PIXI.Ticker.system]) {
+        if (!t) continue;
+        t.minFPS = fps;
+        t.maxFPS = fps;
+      }
+    };
+    apply();
+    Hooks.on("canvasReady", apply);
+  }, fps);
+}
+
 export class LoginError extends Error {
   constructor(message, status) {
     super(message);

@@ -14,6 +14,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import {
   LoginError,
+  applyRenderBudget,
+  capFrameRate,
   VIEWPORT,
   enterGame,
   launchBrowser,
@@ -33,6 +35,8 @@ const config = loadConfig(value("env-file", undefined));
 config.base = String(value("url", config.base)).replace(/\/+$/, "");
 const seconds = Math.max(10, Number(value("seconds", 60)) || 60);
 const noCanvas = flag("no-canvas");
+const maxFps = Number(value("max-fps", 0)) || undefined;
+const performanceMode = value("performance", undefined);
 
 if (!config.base || !config.userId) {
   console.error(`FOUNDRY_URL and NOODLR_GM_USER_ID are required (env file: ${config.envFile}).`);
@@ -51,10 +55,12 @@ function descendantsCost() {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       const f = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
       const rss = /VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
+      const cmd = readFileSync(`/proc/${pid}/cmdline`, "utf8");
       procs.set(Number(pid), {
         ppid: Number(f[1]),
         ticks: Number(f[11]) + Number(f[12]),
         rssKb: rss ? Number(rss[1]) : 0,
+        kind: /--type=([\w-]+)/.exec(cmd)?.[1] ?? "browser",
       });
     } catch {
       // A process that exited mid-scan.
@@ -74,11 +80,30 @@ function descendantsCost() {
   mine.delete(process.pid);
   let ticks = 0;
   let rssKb = 0;
+  const byKind = {};
   for (const pid of mine) {
-    ticks += procs.get(pid).ticks;
-    rssKb += procs.get(pid).rssKb;
+    const p = procs.get(pid);
+    ticks += p.ticks;
+    rssKb += p.rssKb;
+    byKind[p.kind] = (byKind[p.kind] ?? 0) + p.ticks;
   }
-  return { count: mine.size, ticks, rssKb };
+  return { count: mine.size, ticks, rssKb, byKind };
+}
+
+/** Self time per script source from a V8 CPU profile, largest first, as [label, ms]. */
+function profileBySource(profile, base) {
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+  const totals = new Map();
+  for (let i = 0; i < profile.samples.length; i++) {
+    const node = byId.get(profile.samples[i]);
+    const url = node?.callFrame?.url ?? "";
+    const fn = node?.callFrame?.functionName ?? "";
+    const label = url
+      ? url.replace(base, "").replace(/^https?:\/\/[^/]+/, "").replace(/\?.*$/, "")
+      : fn.startsWith("(") ? fn : "(native)";
+    totals.set(label, (totals.get(label) ?? 0) + (profile.timeDeltas[i] ?? 0) / 1000);
+  }
+  return [...totals].sort((a, b) => b[1] - a[1]);
 }
 
 const status = await worldStatus(config.base);
@@ -101,10 +126,11 @@ const started = Date.now();
 const browser = await launchBrowser();
 line("browser", `Chromium ${browser.version()}, headless on the GPU`);
 try {
-  const context = await browser.newContext({ viewport: VIEWPORT });
-  if (noCanvas) {
-    await context.addInitScript(() => localStorage.setItem("core.noCanvas", "true"));
-  }
+  const context = await browser.newContext({
+    viewport: VIEWPORT,
+    reducedMotion: flag("reduced-motion") ? "reduce" : "no-preference",
+  });
+  await applyRenderBudget(context, { maxFps, performanceMode, noCanvas, stillUi: flag("still-ui") });
   const page = await context.newPage();
   const problems = [];
   page.on("pageerror", (err) => problems.push(`uncaught: ${err.message}`));
@@ -120,6 +146,7 @@ try {
   await login(page, config);
   line("login", "ok");
   await enterGame(page, config.base);
+  await capFrameRate(page, maxFps);
   line("time to game ready", `${((Date.now() - started) / 1000).toFixed(1)} s (browser launch included)`);
 
   const seen = await page.evaluate(() => {
@@ -135,7 +162,8 @@ try {
       scene: game.scenes.active?.name ?? "none",
       canvas: game.settings.get("core", "noCanvas")
         ? "disabled (core.noCanvas)"
-        : `ready ${Boolean(canvas?.ready)}, ${canvas?.app?.ticker ? `${Math.round(canvas.app.ticker.FPS)} fps` : "no ticker"}`,
+        : `ready ${Boolean(canvas?.ready)}, ${canvas?.app?.ticker ? `${Math.round(canvas.app.ticker.FPS)} fps` : "no ticker"}` +
+          `, maxFPS ${game.settings.get("core", "maxFPS")}, performance mode ${canvas?.performance?.mode}`,
       webgl: gl ? (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : "webgl2, renderer hidden") : "NO WEBGL2",
       noodlr: noodlr?.active ? `${noodlr.version}, ${noodlr.api?.verbs?.list?.().length ?? "?"} verbs` : "not active",
       lacks: Object.keys(CONST.USER_PERMISSIONS).filter((k) => !game.user.hasPermission(k)),
@@ -156,20 +184,64 @@ try {
     const hz = 100;
     let peakKb = first.rssKb;
     let prev = first;
+    let cdp = null;
+    if (flag("profile")) {
+      cdp = await context.newCDPSession(page);
+      await cdp.send("Profiler.enable");
+      await cdp.send("Profiler.setSamplingInterval", { interval: 1000 });
+      await cdp.send("Profiler.start");
+    }
+    // Two-second samples: the fan reacts to bursts, which a long average hides.
     const cpu = [];
-    for (let s = 0; s < seconds; s += 5) {
-      await new Promise((r) => setTimeout(r, 5_000));
+    const bursts = [];
+    const kindTotals = {};
+    for (let s = 0; s < seconds; s += 2) {
+      await new Promise((r) => setTimeout(r, 2_000));
       const now = descendantsCost();
-      cpu.push(((now.ticks - prev.ticks) / hz / 5) * 100);
+      const pct = ((now.ticks - prev.ticks) / hz / 2) * 100;
+      cpu.push(pct);
+      const kinds = Object.entries(now.byKind).map(([k, t]) => [k, ((t - (prev.byKind[k] ?? 0)) / hz / 2) * 100]);
+      for (const [k, v] of kinds) kindTotals[k] = (kindTotals[k] ?? 0) + v;
+      if (pct >= 100) {
+        const parts = kinds.filter(([, v]) => v >= 5).sort((a, b) => b[1] - a[1]);
+        bursts.push(`t=${s + 2}s ${pct.toFixed(0)} % (${parts.map(([k, v]) => `${k} ${v.toFixed(0)}`).join(", ")})`);
+      }
       peakKb = Math.max(peakKb, now.rssKb);
       prev = now;
     }
+    const n = cpu.length;
+    line(
+      "CPU by process type, avg",
+      Object.entries(kindTotals)
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k} ${(v / n).toFixed(0)} %`)
+        .join(", "),
+    );
+    for (const b of bursts) out.push(`  burst ${b}`);
+    if (cdp) {
+      const { profile } = await cdp.send("Profiler.stop");
+      const top = profileBySource(profile, config.base).slice(0, 12);
+      line("page JS self time, top", `over ${seconds} s (ms)`);
+      for (const [label, ms] of top) out.push(`  ${ms.toFixed(0).padStart(7)}  ${label}`);
+    }
     const avg = cpu.reduce((a, b) => a + b, 0) / cpu.length;
+    const sorted = [...cpu].sort((a, b) => a - b);
+    const p90 = sorted[Math.floor(sorted.length * 0.9)];
+    const over = cpu.filter((c) => c >= 100).length;
     line("browser processes", String(prev.count));
-    line(`CPU over ${seconds} s`, `avg ${avg.toFixed(1)} %, max ${Math.max(...cpu).toFixed(1)} % (of one core)`);
+    line(
+      `CPU over ${seconds} s`,
+      `avg ${avg.toFixed(0)} %, p90 ${p90.toFixed(0)} %, max ${sorted.at(-1).toFixed(0)} % ` +
+        `(one core = 100 %); ${over} of ${cpu.length} two-second samples at a full core or more`,
+    );
     line("memory (RSS, summed)", `now ${(prev.rssKb / 1024).toFixed(0)} MB, peak ${(peakKb / 1024).toFixed(0)} MB`);
   }
-  line("primary GM at the end", await page.evaluate(() => game.users.activeGM?.name ?? "none"));
+  const end = await page.evaluate(() => ({
+    gm: game.users.activeGM?.name ?? "none",
+    fps: globalThis.canvas?.app?.ticker ? canvas.app.ticker.FPS.toFixed(1) : "no canvas",
+  }));
+  line("primary GM at the end", end.gm);
+  line("canvas fps at the end", end.fps);
   line("console errors", String(problems.length));
   for (const p of problems.slice(0, 8)) out.push(`  - ${p.replace(/\s+/g, " ").slice(0, 220)}`);
 } catch (err) {
