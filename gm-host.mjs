@@ -97,10 +97,23 @@ function forwardErrors(page) {
     seen.set(msg, now);
     log(`page error: ${msg}`);
   };
+  const noodlrLine = (text) => {
+    const msg = String(text).replace(/\s+/g, " ").slice(0, 300);
+    const now = Date.now();
+    if (now - (seen.get(msg) ?? 0) < 10 * 60_000) return;
+    seen.set(msg, now);
+    log(msg);
+  };
   page.on("pageerror", (err) => report(`uncaught: ${err.message}`));
   // Chromium's console line for a failed load names no URL, so report the response instead.
+  // noodlr's own log and warning lines (prefixed "Noodlr |") come through too: they are how the
+  // bot says what it did or why it did nothing.
   page.on("console", (m) => {
-    if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) report(m.text());
+    const text = m.text();
+    if (m.type() === "error" && !text.startsWith("Failed to load resource")) report(text);
+    else if ((m.type() === "log" || m.type() === "warning") && text.startsWith("Noodlr |")) {
+      noodlrLine(text);
+    }
   });
   page.on("response", (res) => {
     if (res.status() >= 400) report(`HTTP ${res.status()} ${res.url()}`);
