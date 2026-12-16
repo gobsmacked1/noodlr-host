@@ -1,9 +1,12 @@
 {
   "name": "noodlr-host",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "type": "module",
-  "description": "Keeps a noodlr GM client connected to a Foundry VTT world on the host (headless Firefox), with a maintenance switch.",
+  "description": "Keeps a noodlr GM client connected to a Foundry VTT world on the host (headless Chromium on the GPU), with a maintenance switch.",
+  "exports": {
+    "./lib.mjs": "./lib.mjs"
+  },
   "engines": {
     "node": ">=22"
   },
